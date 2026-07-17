@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
+import { clientLogin, clientRegister, clientUpdateProfile } from "./bus-data";
 
 export type UserProfile = {
   id: string;
@@ -52,45 +53,18 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   };
 
   const login = async (credentials: any) => {
-    const res = await fetch("/api/auth/login", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(credentials),
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error || "Login failed");
-    }
-    const user = await res.json();
-    saveUser({ ...user, isProfileComplete: true });
+    const user = await clientLogin(credentials);
+    saveUser({ ...user, isProfileComplete: true } as UserProfile);
   };
 
   const register = async (details: any) => {
-    const res = await fetch("/api/auth/register", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(details),
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error || "Registration failed");
-    }
-    const user = await res.json();
-    saveUser({ ...user, isProfileComplete: true });
+    const user = await clientRegister(details);
+    saveUser({ ...user, isProfileComplete: true } as UserProfile);
   };
 
   const updateProfile = async (details: Partial<UserProfile>) => {
-    const res = await fetch("/api/auth/profile", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ...details, username: user?.username }),
-    });
-    if (!res.ok) {
-      const data = await res.json();
-      throw new Error(data.error || "Failed to update profile");
-    }
-    const updated = await res.json();
-    saveUser({ ...user, ...updated });
+    const updated = await clientUpdateProfile({ ...details, username: user?.username });
+    saveUser({ ...user, ...updated } as UserProfile);
   };
 
   const logout = () => {

@@ -5,54 +5,39 @@ import { SiteHeader } from "@/components/site-header";
 import { Button } from "@/components/ui/button";
 import { Plus, Bus, Ticket, Trash2, Edit2 } from "lucide-react";
 import { useState, useEffect } from "react";
-import { CITIES } from "@/lib/bus-data";
+import { 
+  CITIES, 
+  getAgencySchedules, 
+  getAgencyBookings, 
+  agencyCreateSchedule, 
+  agencyUpdateSchedule, 
+  agencyDeleteSchedule 
+} from "@/lib/bus-data";
 
 export const Route = createFileRoute("/agency")({
   head: () => ({ meta: [{ title: "Agency Portal — BuSBooking" }] }),
   component: AgencyDashboard,
 });
 
-const fetchAgencyData = async (endpoint: string, userId: string) => {
-  const res = await fetch(`/api/agency/${endpoint}`, {
-    headers: { "X-User-Id": userId }
-  });
-  if (!res.ok) throw new Error("Failed to fetch agency data");
-  return res.json();
+const fetchAgencyData = async (endpoint: string, userId: string): Promise<any> => {
+  if (endpoint === "schedules") {
+    return getAgencySchedules(userId);
+  } else if (endpoint === "bookings") {
+    return getAgencyBookings(userId);
+  }
+  throw new Error("Invalid endpoint");
 };
 
 const createSchedule = async (data: any, userId: string) => {
-  const res = await fetch("/api/agency/schedules", {
-    method: "POST",
-    headers: { 
-      "Content-Type": "application/json",
-      "X-User-Id": userId
-    },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) throw new Error("Failed to create schedule");
-  return res.json();
+  return agencyCreateSchedule(data, userId);
 };
 
 const updateSchedule = async (id: string, data: any, userId: string) => {
-  const res = await fetch(`/api/agency/schedules/${id}`, {
-    method: "PUT",
-    headers: { 
-      "Content-Type": "application/json",
-      "X-User-Id": userId
-    },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) throw new Error("Failed to update schedule");
-  return res.json();
+  return agencyUpdateSchedule(id, data, userId);
 };
 
 const deleteSchedule = async (id: string, userId: string) => {
-  const res = await fetch(`/api/agency/schedules/${id}`, {
-    method: "DELETE",
-    headers: { "X-User-Id": userId }
-  });
-  if (!res.ok) throw new Error("Failed to delete schedule");
-  return res.json();
+  return agencyDeleteSchedule(id, userId);
 };
 
 function AgencyDashboard() {

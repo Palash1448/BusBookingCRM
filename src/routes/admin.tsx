@@ -10,41 +10,31 @@ export const Route = createFileRoute("/admin")({
   component: AdminDashboard,
 });
 
-const fetchAdminData = async (endpoint: string, userId: string) => {
-  const res = await fetch(`/api/admin/${endpoint}`, {
-    headers: { "X-User-Id": userId }
-  });
-  if (!res.ok) throw new Error("Failed to fetch admin data");
-  return res.json();
+import { 
+  getAdminStats, 
+  getAdminUsers, 
+  getAdminBookings, 
+  adminCreateAgency, 
+  adminUpdateSubscription 
+} from "@/lib/bus-data";
+
+const fetchAdminData = async (endpoint: string, userId: string): Promise<any> => {
+  if (endpoint === "stats") {
+    return getAdminStats();
+  } else if (endpoint === "users") {
+    return getAdminUsers();
+  } else if (endpoint === "bookings") {
+    return getAdminBookings();
+  }
+  throw new Error("Invalid endpoint");
 };
 
 const createAgency = async (data: any, adminId: string) => {
-  const res = await fetch("/api/admin/agencies", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      "X-User-Id": adminId,
-    },
-    body: JSON.stringify(data),
-  });
-  if (!res.ok) {
-    const errorData = await res.json();
-    throw new Error(errorData.error || "Failed to create agency");
-  }
-  return res.json();
+  return adminCreateAgency(data);
 };
 
 const updateSubscription = async ({ id, status }: { id: string; status: string }, adminId: string) => {
-  const res = await fetch(`/api/admin/users/${id}/subscription`, {
-    method: "PUT",
-    headers: {
-      "Content-Type": "application/json",
-      "X-User-Id": adminId,
-    },
-    body: JSON.stringify({ subscriptionStatus: status }),
-  });
-  if (!res.ok) throw new Error("Failed to update subscription status");
-  return res.json();
+  return adminUpdateSubscription(id, status);
 };
 
 function AdminDashboard() {
