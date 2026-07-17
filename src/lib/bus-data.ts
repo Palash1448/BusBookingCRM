@@ -1,3 +1,21 @@
+import { 
+  collection, 
+  doc, 
+  getDoc, 
+  getDocs, 
+  setDoc, 
+  updateDoc, 
+  deleteDoc, 
+  query, 
+  where, 
+  limit, 
+  runTransaction,
+  writeBatch
+} from "firebase/firestore";
+import { db, firebaseConfig } from "./firebase";
+import { initializeApp, deleteApp } from "firebase/app";
+import { getAuth, createUserWithEmailAndPassword, signOut } from "firebase/auth";
+
 export type BusType = "AC Sleeper" | "AC Seater" | "Non-AC Sleeper" | "Volvo Multi-Axle";
 export type Amenity = "WiFi" | "Charging Point" | "Blanket" | "Water Bottle" | "Reading Light" | "CCTV";
 
@@ -53,6 +71,7 @@ export interface Booking {
   status?: string;
   refundAmount?: number;
   username?: string;
+  createdAt?: string;
 }
 
 export interface UserDB {
@@ -82,7 +101,11 @@ export function formatINR(amount: number) {
   }).format(amount);
 }
 
-// ----------------- LOCAL DB IMPLEMENTATION -----------------
+const toEmail = (username: string) => {
+  return username.includes("@") ? username.trim() : `${username.trim().toLowerCase()}@routehop.com`;
+};
+
+// ----------------- FIRESTORE DATA MIGRATION & SEEDING -----------------
 
 const OPERATORS = [
   { name: "VRL Travels", rating: 4.4 },
@@ -101,65 +124,22 @@ function minutesToTime(m: number) {
   return `${pad(h)}:${pad(m % 60)}`;
 }
 
-export function getStoredUsers(): UserDB[] {
-  const data = localStorage.getItem("routehop_users");
-  if (!data) return seedUsers();
-  return JSON.parse(data);
-}
-
-export function saveStoredUsers(users: UserDB[]) {
-  localStorage.setItem("routehop_users", JSON.stringify(users));
-}
-
-function seedUsers(): UserDB[] {
-  const defaultUsers: UserDB[] = [
-    {
-      id: "admin-id",
-      username: "admin",
-      password: "adminpassword",
-      firstName: "Super",
-      lastName: "Admin",
-      role: "admin",
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: "agency-1",
-      username: "vrl",
-      password: "operatorpassword",
-      firstName: "VRL",
-      lastName: "Travels",
-      role: "agency",
-      operatorName: "VRL Travels",
-      subscriptionStatus: "active",
-      createdAt: new Date().toISOString()
-    },
-    {
-      id: "agency-2",
-      username: "orange",
-      password: "operatorpassword",
-      firstName: "Orange",
-      lastName: "Tours",
-      role: "agency",
-      operatorName: "Orange Tours",
-      subscriptionStatus: "active",
-      createdAt: new Date().toISOString()
+async function ensureSchedulesSeeded() {
+  try {
+    const schedulesCol = collection(db, "schedules");
+    const q = query(schedulesCol, limit(1));
+    const snap = await getDocs(q);
+    if (snap.empty) {
+      console.log("Firestore schedules collection is empty. Seeding schedules...");
+      await performSeeding();
+      console.log("Seeding schedules complete.");
     }
-  ];
-  localStorage.setItem("routehop_users", JSON.stringify(defaultUsers));
-  return defaultUsers;
+  } catch (error) {
+    console.error("Failed to seed schedules in Firestore", error);
+  }
 }
 
-export function getStoredSchedules(): Schedule[] {
-  const data = localStorage.getItem("routehop_schedules");
-  if (!data) return seedSchedules();
-  return JSON.parse(data);
-}
-
-export function saveStoredSchedules(schedules: Schedule[]) {
-  localStorage.setItem("routehop_schedules", JSON.stringify(schedules));
-}
-
-function seedSchedules(): Schedule[] {
+async function performSeeding() {
   const dates = [
     new Date().toISOString().slice(0, 10),
     new Date(Date.now() + 86400000).toISOString().slice(0, 10),
@@ -179,11 +159,13 @@ function seedSchedules(): Schedule[] {
     { from: "Chennai", to: "Kochi" },
   ];
 
-  const docs: Schedule[] = [];
+  const batch = writeBatch(db);
+  const schedulesCol = collection(db, "schedules");
 
   dates.forEach((date) => {
     popularRoutes.forEach((route) => {
-      const count = 4 + Math.floor(Math.random() * 3);
+      // Keep number of seeded documents reasonable to fit in batch limits (Max 500)
+      const count = 3 + Math.floor(Math.random() * 2); // 3-4 schedules per day per route
       for (let i = 0; i < count; i++) {
         const op = OPERATORS[Math.floor(Math.random() * OPERATORS.length)];
         const busType = BUS_TYPES[Math.floor(Math.random() * BUS_TYPES.length)];
@@ -195,7 +177,7 @@ function seedSchedules(): Schedule[] {
         const price = 599 + Math.floor(Math.random() * 1400);
         const amenityCount = 3 + Math.floor(Math.random() * 3);
         const amenities = [...AMENITIES].sort(() => Math.random() - 0.5).slice(0, amenityCount);
-        const bookedCount = Math.floor(Math.random() * (totalSeats * 0.4));
+        const bookedCount = Math.floor(Math.random() * (totalSeats * 0.3));
         
         const seats: string[] = [];
         if (isSleeper) {
@@ -211,8 +193,8 @@ function seedSchedules(): Schedule[] {
         if (op.name === "VRL Travels") operatorId = "agency-1";
         if (op.name === "Orange Tours") operatorId = "agency-2";
 
-        docs.push({
-          _id: Math.random().toString(36).substring(2, 11),
+        const docRef = doc(schedulesCol);
+        batch.set(docRef, {
           operatorId,
           operatorName: op.name,
           busType,
@@ -235,117 +217,149 @@ function seedSchedules(): Schedule[] {
     });
   });
 
-  localStorage.setItem("routehop_schedules", JSON.stringify(docs));
-  return docs;
+  await batch.commit();
 }
 
-export function getStoredBookings(): Booking[] {
-  const data = localStorage.getItem("routehop_bookings");
-  if (!data) return [];
-  return JSON.parse(data);
-}
-
-export function saveStoredBookings(bookings: Booking[]) {
-  localStorage.setItem("routehop_bookings", JSON.stringify(bookings));
-}
-
-// ----------------- EXPORTED CLIENT ENDPOINTS -----------------
+// ----------------- FIRESTORE DATA LAYERS -----------------
 
 export async function getSchedules(from: string, to: string, dateISO: string): Promise<Schedule[]> {
-  const schedules = getStoredSchedules();
+  await ensureSchedulesSeeded();
+
   const queryDate = dateISO.slice(0, 10);
-  return schedules.filter(s => 
-    s.from.toLowerCase() === from.toLowerCase() && 
-    s.to.toLowerCase() === to.toLowerCase() && 
-    s.date === queryDate
+  const q = query(
+    collection(db, "schedules"),
+    where("from", "==", from),
+    where("to", "==", to),
+    where("date", "==", queryDate)
   );
+  
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ _id: d.id, ...d.data() } as Schedule));
 }
 
 export async function getScheduleById(id: string): Promise<Schedule | null> {
-  const schedules = getStoredSchedules();
-  return schedules.find(s => s._id === id) || null;
+  const docRef = doc(db, "schedules", id);
+  const snap = await getDoc(docRef);
+  if (!snap.exists()) return null;
+  return { _id: snap.id, ...snap.data() } as Schedule;
 }
 
 export async function saveBooking(data: any): Promise<Booking> {
-  const schedules = getStoredSchedules();
-  const scheduleIndex = schedules.findIndex(s => s._id === data.scheduleId);
-  if (scheduleIndex === -1) throw new Error("Schedule not found");
-
-  const schedule = schedules[scheduleIndex];
-  const requestedSeats = data.passengers.map((p: any) => p.seat);
-  const alreadyBooked = schedule.bookedSeats.some(seat => requestedSeats.includes(seat));
-  if (alreadyBooked) {
-    throw new Error("One or more requested seats are already booked");
-  }
-
-  schedule.bookedSeats.push(...requestedSeats);
-  schedules[scheduleIndex] = schedule;
-  saveStoredSchedules(schedules);
-
   const pnr = Math.random().toString(36).substring(2, 10).toUpperCase();
-  const newBooking: Booking = {
-    pnr,
-    scheduleId: schedule._id,
-    from: schedule.from,
-    to: schedule.to,
-    date: schedule.date,
-    departure: schedule.departure,
-    arrival: schedule.arrival,
-    operatorName: schedule.operatorName,
-    busType: schedule.busType,
-    passengers: data.passengers,
-    totalAmount: schedule.price * data.passengers.length,
-    contactEmail: data.contactEmail,
-    contactPhone: data.contactPhone,
-    boardingPoint: data.boardingPoint,
-    droppingPoint: data.droppingPoint,
-    status: "CONFIRMED",
-    username: data.username
-  };
+  let newBooking: Booking | null = null;
 
-  const bookings = getStoredBookings();
-  bookings.unshift(newBooking);
-  saveStoredBookings(bookings);
+  await runTransaction(db, async (transaction) => {
+    const scheduleRef = doc(db, "schedules", data.scheduleId);
+    const scheduleDoc = await transaction.get(scheduleRef);
+    if (!scheduleDoc.exists()) {
+      throw new Error("Schedule not found");
+    }
 
+    const scheduleData = scheduleDoc.data();
+    const bookedSeats = scheduleData.bookedSeats || [];
+    const requestedSeats = data.passengers.map((p: any) => p.seat);
+    const alreadyBooked = bookedSeats.some((seat: string) => requestedSeats.includes(seat));
+    if (alreadyBooked) {
+      throw new Error("One or more requested seats are already booked");
+    }
+
+    const updatedBookedSeats = [...bookedSeats, ...requestedSeats];
+    transaction.update(scheduleRef, { bookedSeats: updatedBookedSeats });
+
+    const totalAmount = scheduleData.price * data.passengers.length;
+
+    const bookingDocRef = doc(collection(db, "bookings"));
+    newBooking = {
+      pnr,
+      scheduleId: data.scheduleId,
+      from: scheduleData.from,
+      to: scheduleData.to,
+      date: scheduleData.date,
+      departure: scheduleData.departure,
+      arrival: scheduleData.arrival,
+      operatorName: scheduleData.operatorName,
+      busType: scheduleData.busType,
+      passengers: data.passengers,
+      totalAmount,
+      contactEmail: data.contactEmail,
+      contactPhone: data.contactPhone,
+      boardingPoint: data.boardingPoint,
+      droppingPoint: data.droppingPoint,
+      status: "CONFIRMED",
+      username: data.username,
+      createdAt: new Date().toISOString()
+    };
+
+    transaction.set(bookingDocRef, newBooking);
+  });
+
+  if (!newBooking) throw new Error("Failed to save booking");
   return newBooking;
 }
 
 export async function getBookings(username: string): Promise<Booking[]> {
-  const bookings = getStoredBookings();
-  return bookings.filter((b: any) => b.username === username);
+  const q = query(
+    collection(db, "bookings"),
+    where("username", "==", username)
+  );
+  const snap = await getDocs(q);
+  const docs = snap.docs.map(d => d.data() as Booking);
+  return docs.sort((a, b) => {
+    const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return timeB - timeA;
+  });
 }
 
 export async function getBookingByPNR(pnr: string): Promise<Booking | null> {
-  const bookings = getStoredBookings();
-  return bookings.find(b => b.pnr === pnr) || null;
+  const q = query(collection(db, "bookings"), where("pnr", "==", pnr), limit(1));
+  const snap = await getDocs(q);
+  if (snap.empty) return null;
+  return snap.docs[0].data() as Booking;
 }
 
 export async function cancelBooking(pnr: string): Promise<Booking> {
-  const bookings = getStoredBookings();
-  const bookingIndex = bookings.findIndex(b => b.pnr === pnr);
-  if (bookingIndex === -1) throw new Error("Booking not found");
+  let updatedBooking: Booking | null = null;
 
-  const booking = bookings[bookingIndex];
-  if (booking.status === "CANCELLED") {
-    throw new Error("Booking is already cancelled");
-  }
+  await runTransaction(db, async (transaction) => {
+    const q = query(collection(db, "bookings"), where("pnr", "==", pnr), limit(1));
+    const snap = await getDocs(q);
+    if (snap.empty) throw new Error("Booking not found");
 
-  booking.status = "CANCELLED";
-  booking.refundAmount = booking.totalAmount * 0.8;
-  bookings[bookingIndex] = booking;
-  saveStoredBookings(bookings);
+    const bookingDoc = snap.docs[0];
+    const bookingData = bookingDoc.data() as Booking;
+    if (bookingData.status === "CANCELLED") {
+      throw new Error("Booking is already cancelled");
+    }
 
-  const schedules = getStoredSchedules();
-  const scheduleIndex = schedules.findIndex(s => s._id === booking.scheduleId);
-  if (scheduleIndex !== -1) {
-    const seatsToFree = booking.passengers.map(p => p.seat);
-    schedules[scheduleIndex].bookedSeats = schedules[scheduleIndex].bookedSeats.filter(
-      s => !seatsToFree.includes(s)
-    );
-    saveStoredSchedules(schedules);
-  }
+    const bookingRef = doc(db, "bookings", bookingDoc.id);
+    const refundAmount = bookingData.totalAmount * 0.8;
 
-  return booking;
+    transaction.update(bookingRef, {
+      status: "CANCELLED",
+      refundAmount: refundAmount
+    });
+
+    updatedBooking = {
+      ...bookingData,
+      status: "CANCELLED",
+      refundAmount
+    };
+
+    const scheduleRef = doc(db, "schedules", bookingData.scheduleId);
+    const scheduleDoc = await transaction.get(scheduleRef);
+    if (scheduleDoc.exists()) {
+      const scheduleData = scheduleDoc.data();
+      const seatsToFree = bookingData.passengers.map(p => p.seat);
+      const updatedBookedSeats = (scheduleData.bookedSeats || []).filter(
+        (s: string) => !seatsToFree.includes(s)
+      );
+      transaction.update(scheduleRef, { bookedSeats: updatedBookedSeats });
+    }
+  });
+
+  if (!updatedBooking) throw new Error("Failed to cancel booking");
+  return updatedBooking;
 }
 
 export function generateSeatIds(totalSeats: number, sleeper: boolean): string[] {
@@ -366,31 +380,52 @@ export function generateSeatIds(totalSeats: number, sleeper: boolean): string[] 
   return seats;
 }
 
-// ----------------- AGENCY MOCK API -----------------
+// ----------------- FIRESTORE AGENCY ACTIONS -----------------
 
 export async function getAgencySchedules(agencyUserId: string): Promise<Schedule[]> {
-  const schedules = getStoredSchedules();
-  return schedules.filter(s => s.operatorId === agencyUserId);
+  const q = query(
+    collection(db, "schedules"),
+    where("operatorId", "==", agencyUserId)
+  );
+  const snap = await getDocs(q);
+  return snap.docs.map(d => ({ _id: d.id, ...d.data() } as Schedule));
 }
 
 export async function getAgencyBookings(agencyUserId: string): Promise<Booking[]> {
-  const schedules = getStoredSchedules();
-  const agencyScheduleIds = schedules
-    .filter(s => s.operatorId === agencyUserId)
-    .map(s => s._id);
-  const bookings = getStoredBookings();
-  return bookings.filter(b => agencyScheduleIds.includes(b.scheduleId));
+  const schedules = await getAgencySchedules(agencyUserId);
+  const scheduleIds = schedules.map(s => s._id);
+  if (scheduleIds.length === 0) return [];
+
+  const chunks: string[][] = [];
+  for (let i = 0; i < scheduleIds.length; i += 30) {
+    chunks.push(scheduleIds.slice(i, i + 30));
+  }
+
+  const allBookings: Booking[] = [];
+  for (const chunk of chunks) {
+    const q = query(
+      collection(db, "bookings"),
+      where("scheduleId", "in", chunk)
+    );
+    const snap = await getDocs(q);
+    allBookings.push(...snap.docs.map(d => d.data() as Booking));
+  }
+
+  return allBookings.sort((a, b) => {
+    const timeA = a.createdAt ? new Date(a.createdAt).getTime() : 0;
+    const timeB = b.createdAt ? new Date(b.createdAt).getTime() : 0;
+    return timeB - timeA;
+  });
 }
 
 export async function agencyCreateSchedule(data: any, agencyUserId: string): Promise<Schedule> {
-  const users = getStoredUsers();
-  const agency = users.find(u => u.id === agencyUserId);
-  const schedules = getStoredSchedules();
-  
-  const newSchedule: Schedule = {
-    _id: Math.random().toString(36).substring(2, 11),
+  const userRef = doc(db, "users", agencyUserId);
+  const userDoc = await getDoc(userRef);
+  const operatorName = userDoc.exists() ? userDoc.data().operatorName : "Unknown Operator";
+
+  const scheduleData = {
     operatorId: agencyUserId,
-    operatorName: agency?.operatorName || "Unknown Agency",
+    operatorName: operatorName || "Unknown Operator",
     busType: data.busType,
     from: data.from,
     to: data.to,
@@ -408,159 +443,109 @@ export async function agencyCreateSchedule(data: any, agencyUserId: string): Pro
     date: data.date,
   };
 
-  schedules.push(newSchedule);
-  saveStoredSchedules(schedules);
-  return newSchedule;
+  const docRef = doc(collection(db, "schedules"));
+  await setDoc(docRef, scheduleData);
+  return { _id: docRef.id, ...scheduleData } as Schedule;
 }
 
 export async function agencyUpdateSchedule(id: string, data: any, agencyUserId: string): Promise<Schedule> {
-  const schedules = getStoredSchedules();
-  const idx = schedules.findIndex(s => s._id === id && s.operatorId === agencyUserId);
-  if (idx === -1) throw new Error("Schedule not found or unauthorized");
+  const docRef = doc(db, "schedules", id);
+  const snap = await getDoc(docRef);
+  if (!snap.exists() || snap.data().operatorId !== agencyUserId) {
+    throw new Error("Schedule not found or unauthorized");
+  }
 
-  const existing = schedules[idx];
-  const updated = {
-    ...existing,
+  const existing = snap.data();
+  const updateData = {
     ...data,
     price: data.price !== undefined ? Number(data.price) : existing.price,
-    totalSeats: data.busType && data.busType !== existing.busType && existing.bookedSeats.length === 0
+    totalSeats: data.busType && data.busType !== existing.busType && (existing.bookedSeats || []).length === 0
       ? (data.busType.includes("Sleeper") ? 36 : 40)
-      : existing.totalSeats
+      : existing.totalSeats || 40
   };
-  
-  schedules[idx] = updated;
-  saveStoredSchedules(schedules);
-  return updated;
+
+  await updateDoc(docRef, updateData);
+  return { _id: id, ...existing, ...updateData } as Schedule;
 }
 
 export async function agencyDeleteSchedule(id: string, agencyUserId: string): Promise<{ message: string }> {
-  const schedules = getStoredSchedules();
-  const filtered = schedules.filter(s => !(s._id === id && s.operatorId === agencyUserId));
-  if (filtered.length === schedules.length) {
+  const docRef = doc(db, "schedules", id);
+  const snap = await getDoc(docRef);
+  if (!snap.exists() || snap.data().operatorId !== agencyUserId) {
     throw new Error("Schedule not found or unauthorized");
   }
-  saveStoredSchedules(filtered);
+  await deleteDoc(docRef);
   return { message: "Schedule deleted successfully" };
 }
 
-// ----------------- ADMIN MOCK API -----------------
+// ----------------- FIRESTORE SUPERADMIN ACTIONS -----------------
 
 export async function getAdminStats(): Promise<{ users: number; bookings: number; schedules: number; revenue: number }> {
-  const usersCount = getStoredUsers().length;
-  const bookings = getStoredBookings();
-  const schedulesCount = getStoredSchedules().length;
-  
+  const usersSnap = await getDocs(collection(db, "users"));
+  const bookingsSnap = await getDocs(collection(db, "bookings"));
+  const schedulesSnap = await getDocs(collection(db, "schedules"));
+
+  const bookings = bookingsSnap.docs.map(d => d.data() as Booking);
   const activeBookings = bookings.filter(b => b.status !== "CANCELLED");
   const totalRevenue = activeBookings.reduce((sum, b) => sum + b.totalAmount, 0);
 
   return {
-    users: usersCount,
-    bookings: bookings.length,
-    schedules: schedulesCount,
+    users: usersSnap.size,
+    bookings: bookingsSnap.size,
+    schedules: schedulesSnap.size,
     revenue: totalRevenue
   };
 }
 
 export async function getAdminUsers(): Promise<UserDB[]> {
-  const users = getStoredUsers();
-  return users.map(u => {
-    const { password, ...safeUser } = u;
-    return safeUser as UserDB;
-  });
+  const snap = await getDocs(collection(db, "users"));
+  return snap.docs.map(d => ({ id: d.id, ...d.data() } as UserDB));
 }
 
 export async function getAdminBookings(): Promise<Booking[]> {
-  return getStoredBookings();
+  const snap = await getDocs(collection(db, "bookings"));
+  return snap.docs.map(d => d.data() as Booking);
 }
 
 export async function adminCreateAgency(data: any): Promise<UserDB> {
-  const users = getStoredUsers();
-  const existing = users.find(u => u.username.toLowerCase() === data.username.toLowerCase());
-  if (existing) throw new Error("Username already exists");
+  const email = toEmail(data.username);
+  const password = data.password;
 
-  const newAgency: UserDB = {
-    id: Math.random().toString(36).substring(2, 11),
-    username: data.username,
-    password: data.password,
-    firstName: data.firstName,
-    lastName: data.lastName,
-    role: "agency",
-    operatorName: data.operatorName,
-    subscriptionStatus: "active",
-    createdAt: new Date().toISOString()
-  };
+  // Secondary instance setup for registrations
+  const secondaryApp = initializeApp(firebaseConfig, "secondary-reg");
+  const secondaryAuth = getAuth(secondaryApp);
 
-  users.push(newAgency);
-  saveStoredUsers(users);
+  try {
+    const userCredential = await createUserWithEmailAndPassword(secondaryAuth, email, password);
+    const firebaseUser = userCredential.user;
 
-  const { password, ...safeUser } = newAgency;
-  return safeUser as UserDB;
+    const userProfile = {
+      username: data.username,
+      firstName: data.firstName,
+      lastName: data.lastName,
+      role: "agency" as const,
+      operatorName: data.operatorName,
+      email: firebaseUser.email || "",
+      subscriptionStatus: "active",
+      createdAt: new Date().toISOString()
+    };
+
+    await setDoc(doc(db, "users", firebaseUser.uid), userProfile);
+
+    await signOut(secondaryAuth);
+    await deleteApp(secondaryApp);
+
+    return { id: firebaseUser.uid, ...userProfile };
+  } catch (err) {
+    await deleteApp(secondaryApp).catch(() => {});
+    throw err;
+  }
 }
 
 export async function adminUpdateSubscription(id: string, status: string): Promise<UserDB> {
-  const users = getStoredUsers();
-  const idx = users.findIndex(u => u.id === id);
-  if (idx === -1) throw new Error("User not found");
+  const userRef = doc(db, "users", id);
+  await updateDoc(userRef, { subscriptionStatus: status });
 
-  users[idx].subscriptionStatus = status;
-  saveStoredUsers(users);
-
-  const { password, ...safeUser } = users[idx];
-  return safeUser as UserDB;
-}
-
-// ----------------- AUTH MOCK API -----------------
-
-export async function clientLogin(credentials: any): Promise<UserDB> {
-  const users = getStoredUsers();
-  const user = users.find(u => u.username.toLowerCase() === credentials.username.toLowerCase());
-  if (!user || user.password !== credentials.password) {
-    throw new Error("Invalid username or password");
-  }
-  const { password, ...safeUser } = user;
-  return safeUser as UserDB;
-}
-
-export async function clientRegister(details: any): Promise<UserDB> {
-  const users = getStoredUsers();
-  const existing = users.find(u => u.username.toLowerCase() === details.username.toLowerCase());
-  if (existing) throw new Error("Username already exists");
-
-  const newUser: UserDB = {
-    id: Math.random().toString(36).substring(2, 11),
-    username: details.username,
-    password: details.password,
-    firstName: details.firstName,
-    lastName: details.lastName,
-    role: details.role === "agency" ? "agency" : "user",
-    operatorName: details.role === "agency" ? details.operatorName : undefined,
-    createdAt: new Date().toISOString()
-  };
-
-  users.push(newUser);
-  saveStoredUsers(users);
-
-  const { password, ...safeUser } = newUser;
-  return safeUser as UserDB;
-}
-
-export async function clientUpdateProfile(details: any): Promise<UserDB> {
-  const users = getStoredUsers();
-  const idx = users.findIndex(u => u.username.toLowerCase() === details.username.toLowerCase());
-  if (idx === -1) throw new Error("User not found");
-
-  const existing = users[idx];
-  users[idx] = {
-    ...existing,
-    firstName: details.firstName || existing.firstName,
-    lastName: details.lastName || existing.lastName,
-    email: details.email || existing.email,
-    gender: details.gender || existing.gender,
-    phone: details.phone || existing.phone,
-  };
-  
-  saveStoredUsers(users);
-
-  const { password, ...safeUser } = users[idx];
-  return safeUser as UserDB;
+  const snap = await getDoc(userRef);
+  return { id: snap.id, ...snap.data() } as UserDB;
 }

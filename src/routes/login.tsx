@@ -26,9 +26,7 @@ function LoginPage() {
     username: "",
     password: "",
     firstName: "",
-    lastName: "",
-    operatorName: "",
-    isAgency: false
+    lastName: ""
   });
 
   useEffect(() => {
@@ -51,8 +49,10 @@ function LoginPage() {
         await login({ username: formData.username, password: formData.password });
       } else {
         await register({
-          ...formData,
-          role: formData.isAgency ? "agency" : "user"
+          username: formData.username,
+          password: formData.password,
+          firstName: formData.firstName,
+          lastName: formData.lastName
         });
       }
     } catch (err: any) {
@@ -63,8 +63,7 @@ function LoginPage() {
   };
 
   const handleChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const value = e.target.type === 'checkbox' ? e.target.checked : e.target.value;
-    setFormData(prev => ({ ...prev, [e.target.name]: value }));
+    setFormData(prev => ({ ...prev, [e.target.name]: e.target.value }));
   };
 
   return (
@@ -118,24 +117,10 @@ function LoginPage() {
               </div>
             )}
 
-            {!isLogin && formData.isAgency && (
-              <label className="flex flex-col gap-1.5">
-                <span className="text-sm font-medium">Agency / Operator Name</span>
-                <input
-                  type="text"
-                  name="operatorName"
-                  value={formData.operatorName}
-                  onChange={handleChange}
-                  className="h-10 w-full rounded-md border border-border bg-background px-3 text-sm outline-none focus:border-ring focus:ring-2 focus:ring-ring/30"
-                  required={!isLogin && formData.isAgency}
-                />
-              </label>
-            )}
-            
             <label className="flex flex-col gap-1.5">
-              <span className="text-sm font-medium">Username</span>
+              <span className="text-sm font-medium">Email Address</span>
               <input
-                type="text"
+                type="email"
                 name="username"
                 value={formData.username}
                 onChange={handleChange}
@@ -155,19 +140,6 @@ function LoginPage() {
                 required
               />
             </label>
-
-            {!isLogin && (
-              <label className="flex items-center gap-2 cursor-pointer text-sm">
-                <input
-                  type="checkbox"
-                  name="isAgency"
-                  checked={formData.isAgency}
-                  onChange={handleChange}
-                  className="h-4 w-4 accent-primary"
-                />
-                <span className="font-medium">Register as a Bus Agency?</span>
-              </label>
-            )}
             
             <Button type="submit" className="w-full mt-2" disabled={loading}>
               {loading ? "Processing..." : (isLogin ? "Sign In" : "Sign Up")}
